@@ -18,29 +18,11 @@ extern "C"
 {
 #endif
 
-/*! Setting for PAN ID */
-#define CONFIG_PAN_ID                   0xABCD
-
+/* PAN ID, channel plan, PHY, channel masks, network name and TX power (FSK default or
+   SUN OFDM option 1 MCS6 with -DWISUN_OFDM_O1_MCS6) */
+#include "ti_wisunfan_ofdm.h"
 
 #define CONFIG_WISUN_DEVICE_TYPE             MESH_DEVICE_TYPE_WISUN_BORDER_ROUTER
-
-/*! Setting for channel spacing */
-#define CONFIG_CHANNEL_SPACING           200
-
-/*! Setting for total number of channels */
-#define CONFIG_TOTAL_CHANNELS            129
-
-/*! Setting to get channel 0 center frequency in MHz*/
-#define CONFIG_CENTER_FREQ              902.2
-
-/*! Setting to get phyModeID */
-#define CONFIG_PHY_ID                   2
-
-/*! Setting for operating mode selection */
-#define CONFIG_OP_MODE_ID                 OPERATING_MODE_1b
-
-/*! Setting for operating mode selection */
-#define CONFIG_OP_MODE_CLASS               1
 
 
 /*! Setting to get ccaType */
@@ -59,9 +41,7 @@ extern "C"
  It is represented as a bit string with LSB representing Ch0.
  e.g., 0x01 0x10 represents Ch0 and Ch12 are included.
  */
-#define CONFIG_UNICAST_CHANNEL_MASK       { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0x01 }
+#define CONFIG_UNICAST_CHANNEL_MASK       CONFIG_ALL_CHANNELS_MASK
 
 /*!
  List of channels to target asynchronous frames when CONFIG_FH_ENABLE = true.
@@ -72,9 +52,7 @@ extern "C"
  PHY Config will be excluded by stack. To avoid interference on a channel,
  it should be removed from Async Mask and excluded from the FH channel mask.
  */
-#define CONFIG_ASYNC_CHANNEL_MASK         { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0x01 }
+#define CONFIG_ASYNC_CHANNEL_MASK         CONFIG_ALL_CHANNELS_MASK
 /*!
  List of channels to target asynchronous frames when CONFIG_FH_ENABLE = true.
  It is represented as a bit string with LSB representing Ch0
@@ -84,9 +62,7 @@ extern "C"
  PHY Config will be excluded by stack. To avoid interference on a channel,
  it should be removed from Async Mask and excluded from the FH channel mask.
  */
-#define CONFIG_BROADCAST_CHANNEL_MASK     { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0x01 }
+#define CONFIG_BROADCAST_CHANNEL_MASK     CONFIG_ALL_CHANNELS_MASK
 
 
 /*!
@@ -98,26 +74,24 @@ extern "C"
  It is represented as a bit string with LSB representing Ch0.
  e.g., 0x01 0x10 represents Ch0 and Ch12 are included.
  */
-#define CONFIG_REGULATION_CHANNEL_MASK    { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, \
-                                          0xFF,0xFF,0xFF,0xFF,0x01 }
+#define CONFIG_REGULATION_CHANNEL_MASK    CONFIG_ALL_CHANNELS_MASK
 
-/* Setting for FH network name attribute */
-#define CONFIG_NETNAME               "Wi-SUN Network"
 
 /*! Setting for FH application broadcast msg generation interval in ms */
 #define CONFIG_BROADCAST_INTERVAL           1020
 
 
 /*! Setting for FH application broadcast dwell time in ms */
+#ifndef CONFIG_BROADCAST_DWELL_TIME
 #define CONFIG_BROADCAST_DWELL_TIME         255
+#endif
 
 
 /*! Setting for FH application unicast msg generation interval in ms */
+#ifndef CONFIG_UNICAST_DWELL_TIME
 #define CONFIG_UNICAST_DWELL_TIME        255
+#endif
 
-/* ! Setting for transmit power in dBm */
-#define CONFIG_TRANSMIT_POWER           0
 
 /*! Setting to enable frequency hopping mode */
 #define CONFIG_FH_ENABLE                true

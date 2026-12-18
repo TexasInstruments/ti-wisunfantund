@@ -80,6 +80,7 @@
 #include "mbed-mesh-api/mesh_interface_types.h"
 #include "borderrouter_tasklet.h"
 #include "nsdynmemLIB.h"
+#include "6LoWPAN/ws/ws_cfg_settings.h"
 #include "6LoWPAN/ws/ws_config.h"
 #include "ti_wisunfan_features.h"
 #if defined(WISUN_CERT_CONFIG) && defined(LINUX_NANOSTACK)
@@ -205,8 +206,8 @@ configurable_props_t cfg_props = {
     .operating_class = CONFIG_OP_MODE_CLASS,
     .operating_mode = CONFIG_OP_MODE_ID,
     .fan_support_version = 1,
-    .config_chan_plan = 0,
-    .config_chan_plan_id = 255,
+    .config_chan_plan = CONFIG_CHAN_PLAN,
+    .config_chan_plan_id = CONFIG_CHAN_PLAN_ID,
     .hwaddr = CONFIG_INVALID_HWADDR,
 #ifdef WISUN_FAN_CORE_1_1
     .mdr_enable = 0 ,
@@ -288,6 +289,59 @@ mesh_error_t nanostack_wisunInterface_configure(void)
         // Already configured
         return MESH_ERROR_NONE;
     }
+
+    /* The stack keeps its own copy of the PHY settings (ws_cfg.phy), taken at
+     * boot. The PHY can be switched at run time with wfanctl set
+     * NCP:PhyProfile before the interface comes up, so write all PHY fields
+     * from cfg_props in one step. No interface exists yet (cur == NULL): the
+     * settings are validated and stored, the interface picks them up later. */
+    {
+        ws_phy_cfg_t phyCfg;
+
+        if (ws_cfg_phy_get(&phyCfg, NULL) < 0) {
+            return MESH_ERROR_PARAM;
+        }
+
+        phyCfg.regulatory_domain = cfg_props.config_reg_domain;
+        phyCfg.operating_class = cfg_props.operating_class;
+        phyCfg.operating_mode = cfg_props.operating_mode;
+        phyCfg.phy_mode_id = cfg_props.config_phy_id;
+        phyCfg.channel_plan_id = cfg_props.config_chan_plan_id;
+#ifdef WISUN_FAN_CORE_1_1
+        phyCfg.mdr_enable = cfg_props.mdr_enable;
+        phyCfg.num_phy_mode = cfg_props.num_phy_mode;
+        memcpy(phyCfg.Phy_Mode_Id, cfg_props.Phy_Mode_Id, sizeof(phyCfg.Phy_Mode_Id));
+#endif
+
+        if (ws_cfg_phy_set(NULL, NULL, &phyCfg, NULL) < 0) {
+            return MESH_ERROR_PARAM;
+        }
+
+        /* The channel plan type and the channel masks of the stack's copy follow the PHY too */
+        (void)ws_cfg_fhss_phy_sync();
+
+        /* Read back what the stack holds and compare it with cfg_props: a difference is exactly the kind of
+         * stale boot-time copy that made FSK <-> OFDM switching fail. */
+        {
+            ws_phy_cfg_t phyNow;
+
+            if (ws_cfg_phy_get(&phyNow, NULL) == 0)
+            {
+                tr_info("PHY config: cfg_props phy_id=%u plan_id=%u class=%u mode=%u | stack phy_id=%u plan_id=%u class=%u mode=%u",
+                        cfg_props.config_phy_id, cfg_props.config_chan_plan_id, cfg_props.operating_class,
+                        cfg_props.operating_mode, phyNow.phy_mode_id, phyNow.channel_plan_id, phyNow.operating_class,
+                        phyNow.operating_mode);
+                if ((phyNow.phy_mode_id != cfg_props.config_phy_id) ||
+                    (phyNow.channel_plan_id != cfg_props.config_chan_plan_id) ||
+                    (phyNow.operating_class != cfg_props.operating_class) ||
+                    (phyNow.operating_mode != cfg_props.operating_mode))
+                {
+                    tr_warn("PHY config MISMATCH: the stack does not hold what cfg_props says (see the line above)");
+                }
+            }
+        }
+    }
+
 #ifdef MBED_CONF_MBED_MESH_API_WISUN_NETWORK_SIZE
 #ifndef TI_WISUN_FAN_OPT
     ret = ws_management_network_size_set(interface_id, MBED_CONF_MBED_MESH_API_WISUN_NETWORK_SIZE);

@@ -1,4 +1,5 @@
 #include "CfgParser.hpp"
+#include <cstdio>
 #include <iostream>
 #include <cstring>
 #include <algorithm>
@@ -52,7 +53,78 @@ bool CfgParser::parse(int argc, char** argv) {
     iniFile->registerSection("radius-cfg", std::make_shared<RadiusSection>("radius-cfg"));
     
     // Parse the INI file
-    return iniFile->parse();
+    if (!iniFile->parse()) {
+        return false;
+    }
+
+    // Command line GPIO options (after the cfg file) override the file
+    return applyCommandLine(argc, argv, spiSection);
+}
+
+bool CfgParser::applyCommandLine(int argc, char** argv, const std::shared_ptr<SpiSection>& spi) {
+    static const char* const kOptions[] = {
+        "int-chip", "int-line", "int-gpio", "int-bias", "reset-chip", "reset-line", "reset-gpio",
+        "devname", "speed"
+    };
+    bool any = false;
+
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        std::string key;
+        std::string value;
+        bool known = false;
+
+        if (arg == "-h" || arg == "--help") {
+            printCommandLineHelp();
+            return false;
+        }
+        if (arg.compare(0, 2, "--") != 0) {
+            tr_err("Unexpected argument '%s' (options start with --, see --help)", arg.c_str());
+            return false;
+        }
+        key = arg.substr(2);
+        const size_t equals = key.find('=');
+        if (equals != std::string::npos) {
+            value = key.substr(equals + 1);
+            key = key.substr(0, equals);
+        } else if (i + 1 < argc) {
+            value = argv[++i];
+        } else {
+            tr_err("Option --%s needs a value", key.c_str());
+            return false;
+        }
+        for (const char* option : kOptions) {
+            if (key == option) {
+                known = true;
+            }
+        }
+        if (!known) {
+            tr_err("Unknown option --%s (see --help)", key.c_str());
+            return false;
+        }
+        spi->overrideGpio(key.c_str(), value);
+        any = true;
+    }
+    if (any && !spi->validate()) {
+        tr_err("Command line options rejected: see the messages above");
+        return false;
+    }
+    return true;
+}
+
+void CfgParser::printCommandLineHelp() {
+    printf("usage: wisun-rcp-host-{br|rn} <cfg-file> [options]\n"
+           "  GPIO options override the [spi-cfg] section of the cfg file:\n"
+           "  --int-chip <chip>    INT chip: gpiochipN, /dev/gpiochipN or label (for example 600000.gpio)\n"
+           "  --int-line <n>       INT line offset within that chip\n"
+           "  --int-gpio <n>       INT global GPIO number (BeagleBone Black numbering, chip = n / 32)\n"
+           "  --int-bias <mode>    as-is | pull-up | pull-down | disabled\n"
+           "  --reset-chip <chip>  optional RESET chip\n"
+           "  --reset-line <n>     optional RESET line offset\n"
+           "  --reset-gpio <n>     optional RESET global GPIO number\n"
+           "  --devname <path>     spidev node, for example /dev/spidev1.0\n"
+           "  --speed <hz>         SPI clock, 4000000 maximum\n"
+           "  Options accept --name value or --name=value. int-chip/int-line win over int-gpio.\n");
 }
 
 void CfgParser::applySettings(struct uart_cfg **u_cfg_ptr, uint16_t *ncp_socket_port, struct spi_cfg **spi_cfg_ptr) {

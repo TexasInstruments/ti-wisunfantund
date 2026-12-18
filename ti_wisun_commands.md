@@ -84,6 +84,31 @@
 
 ---
 <br /><br />
+ - <pre>get NCP:PhyProfile</pre>
+
+    *Description:* <br /> The PHY mode the node is configured for: `fsk`, one of `ofdm-o1-mcs3`, `ofdm-o1-mcs4`, `ofdm-o1-mcs5`, `ofdm-o1-mcs6`, `ofdm-o2-mcs4`, `ofdm-o2-mcs6`, or `custom` when the PHY properties were set one by one and match no mode.
+
+    *Expected Result*:<br /> <pre>NCP:PhyProfile = "ofdm-o1-mcs6"</pre><br /><br />
+
+---
+<br /><br />
+ - <pre>get NCP:OfdmOption</pre>
+
+    *Description:* <br /> The SUN OFDM option of the node: `0` for FSK (and for a custom PHY that matches no mode), `1` or `2` for OFDM.
+
+    *Expected Result*:<br /> <pre>NCP:OfdmOption = 1</pre><br /><br />
+
+---
+<br /><br />
+
+ - <pre>get NCP:OfdmMcs</pre>
+
+    *Description:* <br /> The OFDM MCS inside the current option (3 to 6). `0` for FSK or a custom PHY.
+
+    *Expected Result*:<br /> <pre>NCP:OfdmMcs = 6</pre><br /><br />
+
+---
+<br /><br />
 
  - <pre>get unicastchlist</pre>
 
@@ -603,6 +628,39 @@ Number of connected devices: 2
  - <pre>set NCP:ModeID 2</pre>
 
      *Description:* <br /> PHY Mode ID to use, range 1-7. Must be modified manually when changing OOB region.
+
+---
+<br /><br />
+ - <pre>set NCP:PhyProfile ofdm-o1-mcs6</pre>
+
+     *Description:* <br /> Selects the whole PHY with one command, by name. The names are `fsk` and the six SUN OFDM modes `ofdm-o1-mcs3`, `ofdm-o1-mcs4`, `ofdm-o1-mcs5`, `ofdm-o1-mcs6` (option 1, plan 5, 903.2 MHz + n x 1.2 MHz) and `ofdm-o2-mcs4`, `ofdm-o2-mcs6` (option 2, plan 4, 902.8 MHz + n x 0.8 MHz); all use PAN ID 0x0FD6, network name "Wi-SUN OFDM" and TX power -20 dBm. It is the same as setting `NCP:OfdmOption` and `NCP:OfdmMcs`. `fsk` returns to the 2-FSK default (PhyModeId 2, channel plan 1, 129 channels, PAN ID 0xABCD).<br /><br />It sets the PHY mode, channel plan and ID, channel spacing, channel 0 frequency, number of channels, the unicast, broadcast, async and regulatory channel lists, the PHY operating mode IE list, TX power, PAN ID and network name together, so use it instead of the individual properties. Set the same profile on the border router and every router node.<br /><br />Run it **before** `set interface:up true`. Once the interface is up the command returns an invalid-state error, because the RCP and the stack have already read the PHY.
+
+     *Example*:<br /> <pre>wfanctl set NCP:PhyProfile ofdm-o1-mcs6
+wfanctl set interface:up true</pre>
+
+     `interface:up` brings up the interface and then the stack, so nothing else is needed to start the network.
+
+---
+<br /><br />
+ - <pre>set NCP:OfdmOption 1</pre>
+
+     *Description:* <br /> Selects the SUN OFDM option (`0` = FSK, `1` = 1094 kHz signal, `2` = 552 kHz signal) and sets the whole PHY for it: PHY mode, channel plan and ID, channel spacing, channel 0 frequency, channel count, the unicast, broadcast, async and regulatory channel lists, the PHY operating mode IE list, TX power, PAN ID and network name. The MCS is kept when the new option offers it, otherwise the option's fastest MCS is used (6). An unknown option returns invalid-argument.<br /><br />Run it on the border router and every router node, with the same value, **before** `set interface:up true`. After that it returns an invalid-state error. Needs the layered CC1407 RCP firmware. See `boards/OFDM_GUIDE.md`.
+
+     *Example*:<br /> <pre>wfanctl set NCP:OfdmOption 2</pre>
+
+---
+<br /><br />
+
+ - <pre>set NCP:OfdmMcs 4</pre>
+
+     *Description:* <br /> Selects the MCS inside the current OFDM option. Valid: 3, 4, 5, 6 on option 1; 4 and 6 on option 2. Any other value returns invalid-argument and changes nothing. With FSK there is no option to set an MCS in, so it returns invalid-state: set `NCP:OfdmOption` first.<br /><br />**This is the one OFDM setting that can also be changed after `set interface:up true`, while the network runs.** The node sends the radio board a new `PHY_INIT` with only the MCS changed and returns at once. It records the new MCS when the radio board accepts it, a few milliseconds later, so run `get NCP:OfdmMcs` after a short pause: it shows what the radio uses. Frames being sent at that moment are cancelled and sent again; nothing else (network name, PAN ID, channels, TX power) changes. Only the MCS of the current option can change this way; the option and `NCP:PhyProfile` still need a restart. The same MCS as now returns success and sends nothing. A busy status is returned if the previous change has no answer yet. If the radio board refuses the MCS, the set still returns success: the refusal is reported only in the host log and the MCS stays as it was. Details: `boards/OFDM_GUIDE.md` section 3.
+
+     *Example*:<br /> <pre>wfanctl set NCP:OfdmOption 1
+wfanctl set NCP:OfdmMcs 4
+wfanctl get NCP:PhyProfile        # "ofdm-o1-mcs4"
+wfanctl set interface:up true
+wfanctl set NCP:OfdmMcs 6         # later, while the network runs: faster again
+wfanctl get NCP:OfdmMcs           # 6</pre>
 
 ---
 <br /><br />

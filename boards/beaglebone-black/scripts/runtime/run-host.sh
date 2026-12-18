@@ -2,7 +2,30 @@
 set -euo pipefail
 
 # Validate arguments even for non-root callers, before any package is sourced.
-[[ $# == 1 && ( $1 == br || $1 == rn ) ]] || { printf 'usage: run-host.sh {br|rn}\n' >&2; exit 1; }
+usage() {
+    cat >&2 <<'USAGE'
+usage: run-host.sh {br|rn} [--int-gpio N] [--reset-gpio N] [--devname PATH] [--speed HZ]
+  Options override cfg/beaglebone-black-<role>.cfg for this run only.
+  --reset-gpio N   global GPIO number wired to the RCP RESET_N (default P9_23 = 49)
+  --reset-chip none  do not reset the RCP at start (RESET_N not wired)
+USAGE
+    exit 1
+}
+[[ $# -ge 1 && ( $1 == br || $1 == rn ) ]] || usage
+ROLE_ARG=$1; shift
+# Only known options with plain values reach the host, which runs as root.
+HOST_ARGS=()
+while (( $# )); do
+    case $1 in
+        --int-gpio|--reset-gpio|--reset-chip|--devname|--speed)
+            (( $# >= 2 )) || { printf 'option %s needs a value\n' "$1" >&2; exit 1; }
+            [[ $2 =~ ^[A-Za-z0-9_./:-]{1,64}$ ]] || { printf 'invalid value for %s: %s\n' "$1" "$2" >&2; exit 1; }
+            HOST_ARGS+=("$1" "$2"); shift 2 ;;
+        -h|--help) usage ;;
+        *) printf 'unknown option: %s\n' "$1" >&2; usage ;;
+    esac
+done
+set -- "$ROLE_ARG"
 (( EUID == 0 )) || { printf 'run-host.sh requires an operator-controlled root shell\n' >&2; exit 1; }
 for tool in stat dirname realpath; do
     command -v "$tool" >/dev/null || { printf 'missing required tool: %s\n' "$tool" >&2; exit 1; }
@@ -55,4 +78,4 @@ flock -u 8
 exec 8>&-
 cd -- "$BBB_STATE"
 printf 'Starting %s host; preserving state in %s.\n' "$BBB_ROLE" "$BBB_STATE"
-exec "$BBB_BIN" "$BBB_CFG"
+exec "$BBB_BIN" "$BBB_CFG" "${HOST_ARGS[@]}"

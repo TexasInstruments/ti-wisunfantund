@@ -174,9 +174,18 @@ int rcp_interface_init()
 
     if (uart_mt_interface.spi_cfg != nullptr)
     {
-        tr_info("creating RCP interface with SPI parameters: devname = %s, speed = %u Hz, int-gpio = %d\n",
-                uart_mt_interface.spi_cfg->devname, (unsigned)uart_mt_interface.spi_cfg->speed_hz,
-                uart_mt_interface.spi_cfg->int_gpio);
+        if (uart_mt_interface.spi_cfg->int_chip != nullptr)
+        {
+            tr_info("creating RCP interface with SPI parameters: devname = %s, speed = %u Hz, int-chip = %s, int-line = %d\n",
+                    uart_mt_interface.spi_cfg->devname, (unsigned)uart_mt_interface.spi_cfg->speed_hz,
+                    uart_mt_interface.spi_cfg->int_chip, uart_mt_interface.spi_cfg->int_line);
+        }
+        else
+        {
+            tr_info("creating RCP interface with SPI parameters: devname = %s, speed = %u Hz, int-gpio = %d\n",
+                    uart_mt_interface.spi_cfg->devname, (unsigned)uart_mt_interface.spi_cfg->speed_hz,
+                    uart_mt_interface.spi_cfg->int_gpio);
+        }
     }
     else if (uart_mt_interface.u_cfg != nullptr)
     {

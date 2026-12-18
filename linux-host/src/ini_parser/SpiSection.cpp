@@ -11,6 +11,11 @@ SpiSection::SpiSection(const std::string& name) : IniSection(name), configured_(
     config.speed_hz = SPI_CFG_DEFAULT_SPEED_HZ;
     config.int_gpio = SPI_CFG_DEFAULT_INT_GPIO;
     config.reset_gpio = SPI_CFG_GPIO_NONE;
+    config.int_chip = nullptr;
+    config.int_line = SPI_CFG_GPIO_NONE;
+    config.reset_chip = nullptr;
+    config.reset_line = SPI_CFG_GPIO_NONE;
+    config.int_bias = 0;
     config.backend = SPI_BACKEND_SPIDEV;
     config.ftdi_vid = SPI_CFG_DEFAULT_FTDI_VID;
     config.ftdi_pid = SPI_CFG_DEFAULT_FTDI_PID;
@@ -30,6 +35,22 @@ SpiSection::~SpiSection() {
     if (config.ftdi_serial) {
         free((void*)config.ftdi_serial);
         config.ftdi_serial = nullptr;
+    }
+    if (config.int_chip) {
+        free((void*)config.int_chip);
+        config.int_chip = nullptr;
+    }
+    if (config.reset_chip) {
+        free((void*)config.reset_chip);
+        config.reset_chip = nullptr;
+    }
+}
+
+void SpiSection::overrideGpio(const char* key, const std::string& value) {
+    /* Same keys and parsing as the ini file, so a command line value cannot differ from a file value */
+    configured_ = true;
+    if (!parseItem(key, value)) {
+        parseError_ = true;
     }
 }
 
@@ -56,7 +77,38 @@ bool SpiSection::parseItem(const std::string& key, const std::string& value) {
         } else if (key == "int-gpio") {
             config.int_gpio = std::stoi(value);
         } else if (key == "reset-gpio") {
+            /* -1 switches the RESET line off (it is wired and on by default on the supported boards) */
             config.reset_gpio = std::stoi(value);
+        } else if (key == "int-chip") {
+            if (config.int_chip) {
+                free((void*)config.int_chip);
+            }
+            config.int_chip = strdup(value.c_str());
+        } else if (key == "int-line") {
+            config.int_line = std::stoi(value);
+        } else if (key == "reset-chip") {
+            if (config.reset_chip) {
+                free((void*)config.reset_chip);
+                config.reset_chip = nullptr;
+            }
+            if (value == "none") {
+                /* Switches the RESET line off for this run, whatever the cfg file says */
+                config.reset_line = SPI_CFG_GPIO_NONE;
+                config.reset_gpio = SPI_CFG_GPIO_NONE;
+            } else {
+                config.reset_chip = strdup(value.c_str());
+            }
+        } else if (key == "reset-line") {
+            config.reset_line = std::stoi(value);
+        } else if (key == "int-bias") {
+            if (value == "as-is") { config.int_bias = 0; }
+            else if (value == "pull-up") { config.int_bias = 1; }
+            else if (value == "pull-down") { config.int_bias = 2; }
+            else if (value == "disabled") { config.int_bias = 3; }
+            else {
+                tr_err("[spi-cfg] int-bias='%s' is not valid (as-is, pull-up, pull-down or disabled)", value.c_str());
+                return false;
+            }
         } else if (key == "backend") {
             if (value == "spidev") {
                 config.backend = SPI_BACKEND_SPIDEV;
@@ -149,8 +201,34 @@ bool SpiSection::validate() const {
         tr_err("[spi-cfg] backend=spidev needs devname (for example /dev/spidev0.0)");
         ok = false;
     }
-    if (config.int_gpio < 0) {
-        tr_err("[spi-cfg] backend=spidev needs int-gpio (the sysfs GPIO number wired to the TRX INT pin)");
+    if (config.int_chip != nullptr) {
+        if (config.int_line < 0) {
+            tr_err("[spi-cfg] int-chip=%s needs int-line (the line offset within that chip)", config.int_chip);
+            ok = false;
+        }
+    } else if (config.int_line >= 0) {
+        tr_err("[spi-cfg] int-line=%d needs int-chip (gpiochipN or the chip label)", config.int_line);
+        ok = false;
+    } else if (config.int_gpio < 0) {
+        tr_err("[spi-cfg] backend=spidev needs int-chip + int-line, or int-gpio (the number of the TRX INT pin)");
+        ok = false;
+    }
+    if ((config.reset_chip != nullptr) != (config.reset_line >= 0)) {
+        tr_err("[spi-cfg] reset-chip and reset-line must be given together");
+        ok = false;
+    }
+    if (config.reset_chip == nullptr && config.reset_gpio != SPI_CFG_GPIO_NONE) {
+        if (config.reset_gpio < 0) {
+            tr_err("[spi-cfg] reset-gpio=%d must be a non-negative global GPIO number", config.reset_gpio);
+            ok = false;
+        } else if (config.int_chip == nullptr && config.reset_gpio == config.int_gpio) {
+            tr_err("[spi-cfg] reset-gpio=%d is the INT line; RESET needs its own pin", config.reset_gpio);
+            ok = false;
+        }
+    }
+    if (config.reset_chip != nullptr && config.int_chip != nullptr && config.reset_line == config.int_line &&
+        strcmp(config.reset_chip, config.int_chip) == 0) {
+        tr_err("[spi-cfg] reset-chip/reset-line is the INT line; RESET needs its own pin");
         ok = false;
     }
     return ok;

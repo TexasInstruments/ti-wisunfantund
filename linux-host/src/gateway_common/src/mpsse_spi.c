@@ -112,7 +112,7 @@ int mpsse_spi_open(struct mpsse_spi *m, const struct mpsse_io *io, void *io_ctx,
     m->io_ctx = io_ctx;
     m->cfg = *cfg;
     if (m->cfg.poci_timeout_us == 0) {
-        m->cfg.poci_timeout_us = 10000;   /* same as the tested BBB / host_lite master */
+        m->cfg.poci_timeout_us = 10000;   /* same as the tested BeagleBone Black / host_lite master */
     }
     if (cfg->int_pin < 4 || cfg->int_pin > 7) {
         TRXLOG(TRXLOG_ERROR, "mpsse: INT pin AD%d invalid (must be AD4..AD7)", cfg->int_pin);

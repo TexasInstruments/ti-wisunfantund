@@ -1,0 +1,15 @@
+# Cross compiler paths are supplied explicitly by scripts/build_pocketbeagle2.py.
+# PocketBeagle 2 (AM6232, Cortex-A53, 64-bit Debian).
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+if(PB2_SYSROOT)
+    set(CMAKE_SYSROOT "${PB2_SYSROOT}")
+    set(CMAKE_FIND_ROOT_PATH "${PB2_SYSROOT}")
+endif()
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+set(CMAKE_C_FLAGS_INIT "-mcpu=cortex-a53 -pthread")
+set(CMAKE_CXX_FLAGS_INIT "-mcpu=cortex-a53 -pthread")
+set(CMAKE_SKIP_RPATH TRUE)

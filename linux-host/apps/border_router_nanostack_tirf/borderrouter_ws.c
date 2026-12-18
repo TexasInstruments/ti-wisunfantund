@@ -778,6 +778,13 @@ bool is_net_stack_up(void)
  */
 otError nanostack_net_stack_up(void)
 {
+    /* The interface must have been brought up first: starting the tasklet
+     * without it would use an interface that does not exist */
+    if(!is_net_if_up())
+    {
+        return(OT_ERROR_INVALID_STATE);
+    }
+
 
     border_router_tasklet_start();
 #ifdef FEATURE_TIMAC_SUPPORT

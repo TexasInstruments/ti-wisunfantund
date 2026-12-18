@@ -42,7 +42,7 @@
 #include <time.h>
 #include <sys/ioctl.h>
 #include <linux/spi/spidev.h>
-#include <gpiod.h>
+#include "gpio_line.h"
 #include <dirent.h>
 
 
@@ -53,8 +53,14 @@
 #define SPI_BITS            8
 #define RX_FIFO_BYTES       (16 * 1024)
 #define INT_WAIT_MS         100
-#define RESET_HOLD_US       1000
-#define RESET_RELEASE_US    30000
+#define RX_ERR_LOG_FULL     20U     /* failures in a row logged one by one, then backing off */
+#define RX_ERR_LOG_EVERY    100U    /* afterwards one log entry per this many failures */
+#define RX_BACKOFF_MAX_MS   100U    /* longest pause between reads of a dead link */
+#define INT_POLL_SLICE_MS   10U     /* longest time an INT edge taken by the other thread can cost */
+#define RESET_HOLD_US       10000       /* RESET_N held low, well above the CC1407 minimum pulse */
+#define RESET_RELEASE_US    400000      /* boot time of the RCP stack after RESET_N goes high */
+#define RESET_LINK_TRIES    10U         /* SPI RESET requests after a pin reset, RCP may still be booting */
+#define RESET_LINK_RETRY_MS 300U        /* pause between those requests */
 
 static const int spi_test = 'S';
 
@@ -80,11 +86,9 @@ struct linux_spi {
     const int *test_ptr;
     struct spi_cfg cfg;
     int spi_fd;
-    struct gpiod_chip *int_chip;
-    struct gpiod_line *int_line;
+    struct gpio_line *int_line;
     int int_event_fd;
-    struct gpiod_chip *reset_chip;
-    struct gpiod_line *reset_line;
+    struct gpio_line *reset_line;
     struct trx_rcp_link link;
     const struct trx_spi_ops *ops;     /* spidev ops or the MPSSE ops */
     void *ops_ctx;                     /* this, or &mpsse */
@@ -114,49 +118,25 @@ struct linux_spi {
     uint32_t int_waits;
 };
 /* ------------------------------------------------------------------ */
-/* libgpiod helpers (maps global GPIO numbers to chip + line offset)   */
+/* GPIO selection: chip + line (any board) or legacy global number     */
 /* ------------------------------------------------------------------ */
-static int gpio_resolve_chip_offset(int global_gpio, char *chip_name, size_t chip_name_len, unsigned int *offset)
+static void gpio_log_sink(const char *message)
 {
-    if (global_gpio < 0 || chip_name == NULL || chip_name_len == 0 || offset == NULL) {
-        return -1;
-    }
-
-    /* Maps global GPIO numbers to /dev/gpiochipN + line offset across all kernels:
-     *   gpio 0..31   -> gpiochip0, offset 0..31
-     *   gpio 32..63  -> gpiochip1, offset 0..31  (e.g. gpio 60 / P9_12 -> gpiochip1, line 28)
-     *   gpio 64..95  -> gpiochip2, offset 0..31
-     *   gpio 96..127 -> gpiochip3, offset 0..31 */
-    snprintf(chip_name, chip_name_len, "gpiochip%d", global_gpio / 32);
-    *offset = (unsigned int)(global_gpio % 32);
-    return 0;
+    TRXLOG(TRXLOG_ERROR, "gpio: %s", message);
 }
 
-
-static struct gpiod_line *gpio_acquire_line(int global_gpio, struct gpiod_chip **out_chip)
+static void gpio_spec_int(const struct spi_cfg *cfg, struct gpio_line_spec *spec)
 {
-    char chip_name[32];
-    unsigned int offset = 0;
-    struct gpiod_chip *chip;
-    struct gpiod_line *line;
+    spec->chip = cfg->int_chip;
+    spec->line = cfg->int_line;
+    spec->legacy_global = cfg->int_gpio;
+}
 
-    if (gpio_resolve_chip_offset(global_gpio, chip_name, sizeof(chip_name), &offset) < 0) {
-        return NULL;
-    }
-    chip = gpiod_chip_open_by_name(chip_name);
-    if (chip == NULL) {
-        TRXLOG(TRXLOG_ERROR, "libgpiod: cannot open %s for gpio %d: %s", chip_name, global_gpio, strerror(errno));
-        return NULL;
-    }
-    line = gpiod_chip_get_line(chip, offset);
-    if (line == NULL) {
-        TRXLOG(TRXLOG_ERROR, "libgpiod: cannot get %s line %u (gpio %d): %s", chip_name, offset, global_gpio,
-               strerror(errno));
-        gpiod_chip_close(chip);
-        return NULL;
-    }
-    *out_chip = chip;
-    return line;
+static void gpio_spec_reset(const struct spi_cfg *cfg, struct gpio_line_spec *spec)
+{
+    spec->chip = cfg->reset_chip;
+    spec->line = cfg->reset_line;
+    spec->legacy_global = cfg->reset_gpio;
 }
 
 /* ------------------------------------------------------------------ */
@@ -184,48 +164,66 @@ static int ops_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, uint16_t len)
 static bool ops_int_asserted(void *ctx)
 {
     struct linux_spi *pLS = (struct linux_spi *)ctx;
-    int val = gpiod_line_get_value(pLS->int_line);
+    int val = gpio_line_get(pLS->int_line);
     return (val == 0);   /* active low */
 }
 
+/* Discards the queued edge events. The event fd is non-blocking (see
+ * gpio_line.c), so this never waits. */
+static void int_drain_events(struct linux_spi *pLS)
+{
+    gpio_line_drain_events(pLS->int_line);
+}
+
+/* Waits until INT is asserted (low) or timeout_ms have passed.
+ *
+ * INT is a level: the RCP holds it low until its block is read. The edge
+ * events only wake the waiter early; the answer is always the level.
+ *
+ * Two threads call this on the same event queue: the sender (holding the bus
+ * lock, waiting for the answer to its request) and spi_rx_thread (without
+ * the lock). The kernel queues one event per edge, so one of them gets it.
+ * When the RX thread got it, it then blocked on the bus lock, and the sender
+ * slept in poll() for the whole timeout with INT low: "INT not asserted
+ * within 5000 ms" for a request the RCP had answered. Therefore the wait is
+ * cut into INT_POLL_SLICE_MS slices and the level is read after each one: an
+ * event taken by the other thread costs one slice at most. */
 static int ops_wait_int(void *ctx, uint32_t timeout_ms)
 {
     struct linux_spi *pLS = (struct linux_spi *)ctx;
-    struct pollfd pfd;
-    struct gpiod_line_event ev;
-    int r;
+    const uint64_t deadline = trx_spi_now_us() + ((uint64_t)timeout_ms * 1000ULL);
 
-    /* 1. If INT is currently asserted low, service immediately.
-     *    Drain any stale events that arrived while we were busy. */
-    if (gpiod_line_get_value(pLS->int_line) == 0) {
-        while (gpiod_line_event_read(pLS->int_line, &ev) == 0) {
-            /* Discard stale events */
+    for (;;) {
+        struct pollfd pfd;
+        uint64_t now;
+        uint64_t left_ms;
+        int r;
+
+        if (gpio_line_get(pLS->int_line) == 0) {
+            int_drain_events(pLS);
+            return 0;
         }
-        return 0;
+        now = trx_spi_now_us();
+        if (now >= deadline) {
+            return -1;
+        }
+        left_ms = ((deadline - now) + 999ULL) / 1000ULL;
+        if (left_ms > INT_POLL_SLICE_MS) {
+            left_ms = INT_POLL_SLICE_MS;
+        }
+        pfd.fd = pLS->int_event_fd;
+        pfd.events = POLLIN | POLLERR;
+        pfd.revents = 0;
+        r = poll(&pfd, 1, (int)left_ms);
+        if (r < 0 && errno != EINTR) {
+            return -1;
+        }
+        if (r > 0) {
+            /* An edge (possibly of a pulse that is over): take it off the
+             * queue so the next poll() waits; the level decides above. */
+            int_drain_events(pLS);
+        }
     }
-
-    /* 2. INT is deasserted. Wait for next falling edge. */
-    pfd.fd = pLS->int_event_fd;
-    pfd.events = POLLIN | POLLERR;
-    pfd.revents = 0;
-    r = poll(&pfd, 1, (int)timeout_ms);
-    if (r <= 0) {
-        return -1;
-    }
-
-    /* 3. Event arrived. Consume exactly ONE event. */
-    if (gpiod_line_event_read(pLS->int_line, &ev) != 0) {
-        return -1;
-    }
-
-    /* 4. Verify INT is still asserted (level-triggered check).
-     *    If RCP pulsed quickly, loop to wait for next edge. */
-    if (gpiod_line_get_value(pLS->int_line) == 0) {
-        return 0;
-    }
-
-    /* 5. Spurious pulse - INT deasserted before we checked. Retry. */
-    return ops_wait_int(ctx, timeout_ms);
 }
 
 
@@ -334,20 +332,40 @@ static intptr_t spi_rx_thread(intptr_t h)
         }
         if (r < 0) {
             /* CRC / bus error on a read: keep going, the MT FCS and the SRSP
-             * timeout/retry above recover. A dead bus shows up as repeated errors. */
+             * timeout/retry above recover. A dead bus shows up as repeated errors.
+             * Once the link is plainly down (INT stuck low, every read returns
+             * garbage) the loop would spin at 1 kHz and flood the log, so the
+             * delay grows to RX_BACKOFF_MAX_MS and the log is thinned out. */
+            uint32_t in_row;
+            uint32_t delay_ms = 1;
+
             pLS->rx_service_errors++;
             pLS->rx_service_errors_in_row++;
-            TRXLOG(TRXLOG_ERROR, "rx thread: service error %d (%u in a row, %u total; link stats follow at debug level)",
-                   r, (unsigned)pLS->rx_service_errors_in_row, (unsigned)pLS->rx_service_errors);
-            if (pLS->rx_service_errors_in_row == 20) {
-                TRXLOG(TRXLOG_ERROR, "rx thread: 20 consecutive read failures: the link is down, not a single bad block. "
-                       "Check cabling, the TRX power, and the clock speed; raising log-level to trace shows the raw bytes");
+            in_row = pLS->rx_service_errors_in_row;
+            if (in_row <= RX_ERR_LOG_FULL || (in_row % RX_ERR_LOG_EVERY) == 0) {
+                TRXLOG(TRXLOG_ERROR, "rx thread: service error %d (%u in a row, %u total; link stats follow at debug level)",
+                       r, (unsigned)in_row, (unsigned)pLS->rx_service_errors);
+                trx_link_log_stats(&pLS->link, TRXLOG_DEBUG);
+            }
+            if (in_row == RX_ERR_LOG_FULL) {
+                TRXLOG(TRXLOG_ERROR, "rx thread: %u consecutive read failures: the link is down, not a single bad block. "
+                       "Check cabling, the TRX power, and the clock speed; raising log-level to trace shows the raw bytes. "
+                       "Backing off to one read per %u ms, logging every %uth failure",
+                       (unsigned)RX_ERR_LOG_FULL, (unsigned)RX_BACKOFF_MAX_MS, (unsigned)RX_ERR_LOG_EVERY);
                 trx_link_log_stats(&pLS->link, TRXLOG_ERROR);
             }
-            trx_link_log_stats(&pLS->link, TRXLOG_DEBUG);
-            pLS->ops->delay_us(pLS->ops_ctx, 1000);
+            if (in_row > RX_ERR_LOG_FULL) {
+                /* grows 2, 4, 8 ... ms, capped: stays far below the 500 ms the close path waits for this thread */
+                uint32_t steps = in_row - RX_ERR_LOG_FULL;
+
+                delay_ms = (steps >= 7U) ? RX_BACKOFF_MAX_MS : (2U << steps);
+                if (delay_ms > RX_BACKOFF_MAX_MS) {
+                    delay_ms = RX_BACKOFF_MAX_MS;
+                }
+            }
+            pLS->ops->delay_us(pLS->ops_ctx, delay_ms * 1000U);
         } else {
-            if (pLS->rx_service_errors_in_row >= 20) {
+            if (pLS->rx_service_errors_in_row >= RX_ERR_LOG_FULL) {
                 TRXLOG(TRXLOG_INFO, "rx thread: link recovered after %u consecutive failures",
                        (unsigned)pLS->rx_service_errors_in_row);
             }
@@ -466,22 +484,10 @@ static void _spi_closePtr(struct linux_spi *pLS)
         pLS->ftdi = NULL;
     }
 #endif
-    if (pLS->reset_line != NULL) {
-        gpiod_line_release(pLS->reset_line);
-        pLS->reset_line = NULL;
-    }
-    if (pLS->reset_chip != NULL) {
-        gpiod_chip_close(pLS->reset_chip);
-        pLS->reset_chip = NULL;
-    }
-    if (pLS->int_line != NULL) {
-        gpiod_line_release(pLS->int_line);
-        pLS->int_line = NULL;
-    }
-    if (pLS->int_chip != NULL) {
-        gpiod_chip_close(pLS->int_chip);
-        pLS->int_chip = NULL;
-    }
+    gpio_line_close(pLS->reset_line);
+    pLS->reset_line = NULL;
+    gpio_line_close(pLS->int_line);
+    pLS->int_line = NULL;
     pLS->int_event_fd = -1;
     if (pLS->spi_fd >= 0) {
         close(pLS->spi_fd);
@@ -495,6 +501,8 @@ static void _spi_closePtr(struct linux_spi *pLS)
     if (pLS->cfg.ftdi_serial) {
         free((void *)pLS->cfg.ftdi_serial);
     }
+    free((void *)pLS->cfg.int_chip);
+    free((void *)pLS->cfg.reset_chip);
     if (pLS->pParent) {
         STREAM_destroyPrivate(pLS->pParent);
     }
@@ -527,7 +535,7 @@ static int spi_hw_open(struct linux_spi *pLS)
            (unsigned)speed);
     pLS->spi_fd = open(pLS->cfg.devname, O_RDWR);
     if (pLS->spi_fd < 0) {
-        TRXLOG(TRXLOG_ERROR, "spidev: cannot open %s: %s (does the node exist? config-pin set? permissions?)",
+        TRXLOG(TRXLOG_ERROR, "spidev: cannot open %s: %s (does the node exist? overlay or config-pin set? permissions?)",
                pLS->cfg.devname, strerror(errno));
         return -1;
     }
@@ -548,42 +556,57 @@ static int spi_hw_open(struct linux_spi *pLS)
     }
 
     /* INT: input, falling edge (active low) */
-    pLS->int_line = gpio_acquire_line(pLS->cfg.int_gpio, &pLS->int_chip);
-    if (pLS->int_line == NULL) {
-        return -1;
-    }
-    if (gpiod_line_request_falling_edge_events(pLS->int_line, "trx-spi-int") < 0) {
-        TRXLOG(TRXLOG_ERROR, "spidev: cannot request falling-edge events on INT gpio %d: %s",
-               pLS->cfg.int_gpio, strerror(errno));
-        return -1;
-    }
-    pLS->int_event_fd = gpiod_line_event_get_fd(pLS->int_line);
-    if (pLS->int_event_fd < 0) {
-        TRXLOG(TRXLOG_ERROR, "spidev: cannot get event fd for INT gpio %d: %s",
-               pLS->cfg.int_gpio, strerror(errno));
-        return -1;
-    }
-    TRXLOG(TRXLOG_INFO, "spidev: INT gpio %d ready (falling edge, level now %d)", pLS->cfg.int_gpio,
-           gpiod_line_get_value(pLS->int_line));
+    {
+        struct gpio_line_spec spec;
 
-    /* RESET: optional, pulsed low like the tested master. Not wired on every board. */
-    if (pLS->cfg.reset_gpio != SPI_CFG_GPIO_NONE) {
-        pLS->reset_line = gpio_acquire_line(pLS->cfg.reset_gpio, &pLS->reset_chip);
-        if (pLS->reset_line == NULL) {
+        gpio_line_set_log(gpio_log_sink);
+        gpio_spec_int(&pLS->cfg, &spec);
+        pLS->int_line = gpio_line_open_int(&spec, "trx-spi-int", (enum gpio_line_bias)pLS->cfg.int_bias);
+        if (pLS->int_line == NULL) {
             return -1;
         }
-        TRXLOG(TRXLOG_INFO, "spidev: pulsing RESET gpio %d", pLS->cfg.reset_gpio);
+        pLS->int_event_fd = gpio_line_event_fd(pLS->int_line);
+        if (pLS->int_event_fd < 0) {
+            TRXLOG(TRXLOG_ERROR, "spidev: no event fd for INT %s", gpio_line_name(pLS->int_line));
+            return -1;
+        }
+        TRXLOG(TRXLOG_INFO, "spidev: INT %s ready (falling edge, level now %d)", gpio_line_name(pLS->int_line),
+               gpio_line_get(pLS->int_line));
+    }
+
+    /* RESET: optional, not wired on every board. The RCP is reset here on every start of the host, so that it
+     * never keeps stream state (RX ring, sequence numbers, half-sent TX) from the previous run. The line is
+     * requested low (RESET_N asserted), held, then driven high, and it stays an output driving high for as long as
+     * the stream is open. It is released only in _spi_closePtr().
+     *
+     * The reset is a convenience, never a requirement: when the line cannot be used (pad not in GPIO mode, line
+     * busy, no such chip) or is simply not wired, the host warns and carries on exactly as it did before the reset
+     * existed. An unwired line needs no handling: pulsing a pin that goes nowhere changes nothing. */
+    if (pLS->cfg.reset_chip != NULL || pLS->cfg.reset_gpio != SPI_CFG_GPIO_NONE) {
+        struct gpio_line_spec spec;
+
+        gpio_spec_reset(&pLS->cfg, &spec);
         /* Request output starting at 0 (asserted low) */
-        if (gpiod_line_request_output(pLS->reset_line, "trx-spi-reset", 0) < 0) {
-            TRXLOG(TRXLOG_ERROR, "spidev: cannot request output on RESET gpio %d: %s",
-                   pLS->cfg.reset_gpio, strerror(errno));
-            return -1;
+        pLS->reset_line = gpio_line_open_output(&spec, "trx-spi-reset", 0);
+        if (pLS->reset_line == NULL) {
+            TRXLOG(TRXLOG_WARN, "spidev: RESET line unavailable (reason above): continuing without resetting the "
+                   "RCP. Set reset-chip = none (or build with --no-reset) if RESET_N is not wired");
+        } else {
+            TRXLOG(TRXLOG_INFO, "spidev: pulsing RESET %s low for %d ms, then waiting %d ms for the RCP to boot",
+                   gpio_line_name(pLS->reset_line), RESET_HOLD_US / 1000, RESET_RELEASE_US / 1000);
+            usleep(RESET_HOLD_US);
+            if (gpio_line_set(pLS->reset_line, 1) < 0) {
+                TRXLOG(TRXLOG_WARN, "spidev: cannot release RESET %s: %s: continuing without resetting the RCP",
+                       gpio_line_name(pLS->reset_line), strerror(errno));
+                /* Hand the line back so a pin left low cannot hold the RCP in reset */
+                gpio_line_close(pLS->reset_line);
+                pLS->reset_line = NULL;
+            } else {
+                usleep(RESET_RELEASE_US);
+                /* Edges seen while the RCP was resetting are stale and must not wake the reader */
+                int_drain_events(pLS);
+            }
         }
-        usleep(RESET_HOLD_US);
-        if (gpiod_line_set_value(pLS->reset_line, 1) < 0) {
-            return -1;
-        }
-        usleep(RESET_RELEASE_US);
     }
     return 0;
 }
@@ -638,8 +661,9 @@ intptr_t STREAM_createSpi(const struct spi_cfg *pCFG)
                (pCFG != NULL) ? (unsigned)pCFG->speed_hz : 0U);
         goto fail;
     }
-    if (pCFG->backend == SPI_BACKEND_SPIDEV && (pCFG->devname == NULL || pCFG->int_gpio < 0)) {
-        TRXLOG(TRXLOG_ERROR, "spi: invalid spidev configuration (devname/int-gpio)");
+    if (pCFG->backend == SPI_BACKEND_SPIDEV &&
+        (pCFG->devname == NULL || (pCFG->int_chip == NULL && pCFG->int_gpio < 0))) {
+        TRXLOG(TRXLOG_ERROR, "spi: invalid spidev configuration (devname and int-chip/int-line or int-gpio)");
         goto fail;
     }
     TRXLOG(TRXLOG_INFO, "spi: creating stream: backend=%s speed=%u Hz log-level=%d stats-interval=%ds",
@@ -662,6 +686,8 @@ intptr_t STREAM_createSpi(const struct spi_cfg *pCFG)
         goto fail;
     }
     pLS->cfg.ftdi_serial = pCFG->ftdi_serial ? strdup(pCFG->ftdi_serial) : NULL;
+    pLS->cfg.int_chip = pCFG->int_chip ? strdup(pCFG->int_chip) : NULL;
+    pLS->cfg.reset_chip = pCFG->reset_chip ? strdup(pCFG->reset_chip) : NULL;
     if (pthread_mutex_init(&pLS->bus_lock, NULL) != 0) {
         goto fail;
     }
@@ -688,6 +714,26 @@ intptr_t STREAM_createSpi(const struct spi_cfg *pCFG)
 
     /* Clear the firmware's NPI buffers and sequence state, as the pty bridge does */
     r = trx_link_reset(&pLS->link);
+    if (r != TRXLINK_STATUS_SUCCESS && (pLS->reset_line != NULL || pLS->cfg.ftdi_reset_pin != SPI_CFG_GPIO_NONE)) {
+        /* Just after a pin reset the RCP stack can still be starting and answers INVALID_STATE (or does not
+         * answer yet). Try a few more times before giving up; the first write retries as well. */
+        unsigned int tries;
+
+        for (tries = 1; tries < RESET_LINK_TRIES && r != TRXLINK_STATUS_SUCCESS; tries++) {
+            usleep(RESET_LINK_RETRY_MS * 1000U);
+            r = trx_link_reset(&pLS->link);
+        }
+    }
+    if (r != TRXLINK_STATUS_SUCCESS && (pLS->reset_line != NULL || pLS->cfg.ftdi_reset_pin != SPI_CFG_GPIO_NONE)) {
+        /* No answer for about 3 s after a pin reset. The host goes on, as it always did when the RCP is silent:
+         * the first write retries and the rx thread backs off. Say what to check, once, as a warning. */
+        TRXLOG(TRXLOG_WARN, "spi: the RCP did not answer the SPI RESET request after the RESET_N pulse (INT level "
+               "%d). If RESET_N is not wired, nothing is wrong with the reset and this is an ordinary link problem. "
+               "If it is wired: check the pad is in GPIO mode (BeagleBone Black kernel 4.x: config-pin -q P9_23; "
+               "PocketBeagle 2: the overlay with the reset pad is loaded), that the wire goes to RESET_N, and that "
+               "nothing else drives RESET_N. Start once with reset-chip = none to compare (only without the wire).",
+               (pLS->int_line != NULL) ? gpio_line_get(pLS->int_line) : -1);
+    }
     if (r != TRXLINK_STATUS_SUCCESS) {
         /* Not fatal: the firmware may still be booting; the first write retries */
         TRXLOG(TRXLOG_WARN, "spi: RESET request to the RCP returned %d (continuing; first write retries)", r);

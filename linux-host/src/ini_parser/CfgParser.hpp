@@ -13,6 +13,9 @@
 class CfgParser {
 private:
     std::unique_ptr<IniFile> iniFile;
+
+    bool applyCommandLine(int argc, char** argv, const std::shared_ptr<SpiSection>& spi);
+    static void printCommandLineHelp();
     
 public:
     CfgParser();

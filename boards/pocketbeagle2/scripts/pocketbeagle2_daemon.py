@@ -1,4 +1,4 @@
-"""Build wfantund/wfanctl in an isolated ARM hard-float autotools workspace."""
+"""Build wfantund/wfanctl in an isolated aarch64 autotools workspace."""
 import os
 import fcntl
 import hashlib
@@ -44,7 +44,7 @@ def dbus_cache_valid(prefix, identity):
 
 def prepare_dbus(root, compilers, sysroot, jobs):
     """Download, verify and cache the static client library automatically."""
-    cache = Path(root) / "build-bbb/dependencies"
+    cache = Path(root) / "build-pocketbeagle2/dependencies"
     cache.mkdir(parents=True, exist_ok=True)
     identity = {"compiler": compilers["c"], "sysroot": str(sysroot) if sysroot else None,
                 "archive_sha256": DBUS_SHA256, "socket": "/run/dbus/system_bus_socket"}
@@ -53,7 +53,7 @@ def prepare_dbus(root, compilers, sysroot, jobs):
     with (cache / (key + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if dbus_cache_valid(prefix, identity):
-            print("[BBB] Reusing verified static D-Bus client library", flush=True)
+            print("[PocketBeagle 2] Reusing verified static D-Bus client library", flush=True)
             return prefix
         archive = cache / "dbus-1.12.20.tar.gz"
         if not archive.exists():
@@ -87,7 +87,7 @@ def prepare_dbus(root, compilers, sysroot, jobs):
                    if k not in {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
                                 "CC", "CXX", "CFLAGS", "CPPFLAGS", "LDFLAGS", "CONFIG_SITE"}
                    and not k.startswith("PKG_CONFIG")}
-            flags = "-O2 -mcpu=cortex-a8 -mfpu=neon -mfloat-abi=hard"
+            flags = "-O2 -mcpu=cortex-a53"
             if sysroot:
                 flags += " --sysroot=" + shlex.quote(str(sysroot))
             env.update(CC=compilers["c"]["path"], CFLAGS=flags, CONFIG_SITE="/dev/null",
@@ -130,7 +130,7 @@ def dependency_environment(sysroot):
     if not target.is_dir() or target == Path("/"):
         raise ValueError("Daemon sysroot must be an existing target directory, not /")
     directories = (
-        "usr/lib/arm-linux-gnueabihf/pkgconfig", "lib/arm-linux-gnueabihf/pkgconfig",
+        "usr/lib/aarch64-linux-gnu/pkgconfig", "lib/aarch64-linux-gnu/pkgconfig",
         "usr/lib/pkgconfig", "lib/pkgconfig", "usr/share/pkgconfig",
         "usr/local/lib/pkgconfig", "usr/local/share/pkgconfig", "lib/pkgconfig",
     )
@@ -161,8 +161,10 @@ def _snapshot(root, destination):
     inputs = {Path(os.fsdecode(item)) for item in tracked.split(b"\0") if item}
     inputs.update(item.relative_to(root) for item in (root / "m4").glob("*.m4"))
     inputs.update(Path(item) for item in _AUX_INPUTS if (root / item).is_file())
+    # ti-wisun-nanostack is the stack for the wisun-rcp-host binaries, wfantund does not use it
     for relative in sorted(inputs):
-        if (any(part in {".libs", ".deps", "autom4te.cache", "logs", "linux-host", "ti-wisun-webapp"}
+        if (any(part in {".libs", ".deps", "autom4te.cache", "logs", "linux-host", "ti-wisun-webapp",
+                    "ti-wisun-nanostack"}
                 or "sdk" in part.lower() for part in relative.parts)
                 or relative.name in {"Makefile", "Makefile.in", "config.status", "config.h", "config.h.in"}
                 or relative.suffix in {".o", ".lo", ".la", ".a", ".so", ".log"}):
@@ -196,9 +198,9 @@ def build_daemon(root, work, compilers, sysroot, jobs, dbus_prefix):
     if not isinstance(jobs, int) or isinstance(jobs, bool) or jobs < 1:
         raise ValueError("Daemon build jobs must be a positive integer")
     cc, cxx = compilers["c"], compilers["cxx"]
-    if (not re.fullmatch(r"arm[^\s]*linux[^\s]*gnueabihf", cc["target"])
+    if (not re.fullmatch(r"aarch64[^\s]*linux[^\s]*gnu", cc["target"])
             or cc["target"] != cxx["target"] or cc["version"] != cxx["version"]):
-        raise ValueError("Daemon requires matching ARM Linux hard-float C/C++ compilers")
+        raise ValueError("Daemon requires matching aarch64 Linux C/C++ compilers")
     for tool in ("git", "autoreconf", "make", "pkg-config", cc["path"], cxx["path"]):
         if not shutil.which(str(tool)):
             raise ValueError(f"Missing daemon build tool: {tool}")
@@ -234,7 +236,7 @@ def build_daemon(root, work, compilers, sysroot, jobs, dbus_prefix):
             raise ValueError(f"Refusing non-target {package} pkg-config directory: {pcdir}")
     env["DBUS_CFLAGS"] = _run([env["PKG_CONFIG"], "--cflags", "dbus-1"], cwd=work, env=env, capture=True)
     env["DBUS_LIBS"] = _run([env["PKG_CONFIG"], "--libs", "--static", "dbus-1"], cwd=work, env=env, capture=True)
-    flags = "-mcpu=cortex-a8 -mfpu=neon -mfloat-abi=hard"
+    flags = "-mcpu=cortex-a53"
     if target_sysroot:
         flags += f" --sysroot={shlex.quote(str(target_sysroot))}"
     env.update(CC=shlex.quote(str(cc["path"])), CXX=shlex.quote(str(cxx["path"])),

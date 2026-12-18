@@ -1,4 +1,4 @@
-# Cross compiler paths are supplied explicitly by scripts/build_bbb.py.
+# Cross compiler paths are supplied explicitly by scripts/build_beaglebone_black.py.
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 if(BBB_SYSROOT)

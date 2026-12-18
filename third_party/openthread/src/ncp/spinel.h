@@ -4428,6 +4428,11 @@ enum
     SPINEL_PROP_VENDOR_TCP_STATUS         = 0x3D05,
     SPINEL_PROP_VENDOR_TCP_DISCONNECT     = 0x3D06,
 
+    /* Runtime PHY profile, UTF-8 name ("fsk", "ofdm-o1-mcs6"). Same key as the NCP (SDK spinel.h). */
+    SPINEL_PROP_VENDOR_PHY_PROFILE        = 0x3D10,
+    SPINEL_PROP_VENDOR_OFDM_OPTION        = 0x3D11,  /* uint8: 0 = FSK, 1 or 2 = OFDM option */
+    SPINEL_PROP_VENDOR_OFDM_MCS           = 0x3D12,  /* uint8: OFDM MCS of the current option */
+
     SPINEL_PROP_VENDOR__END   = 0x4000,
 
     SPINEL_PROP_DEBUG__BEGIN = 0x4000,

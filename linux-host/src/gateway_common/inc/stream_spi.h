@@ -42,6 +42,16 @@ struct spi_cfg {
     int int_gpio;
     /*! Linux (sysfs) GPIO number of the TRX RESET line, or SPI_CFG_GPIO_NONE */
     int reset_gpio;
+    /*! INT line by chip + offset (boards whose chips are not 32 lines wide, for
+     *  example PocketBeagle 2). Chip is "gpiochipN", /dev/gpiochipN or a chip
+     *  label such as "600000.gpio". NULL = use int_gpio. Takes precedence. */
+    const char *int_chip;
+    int int_line;
+    /*! RESET line by chip + offset, same rules. NULL = use reset_gpio */
+    const char *reset_chip;
+    int reset_line;
+    /*! internal bias of the INT input: 0 as-is, 1 pull-up, 2 pull-down, 3 disabled */
+    int int_bias;
 
     /* ---- backend = ftdi only ---- */
     /*! USB vendor / product id of the FT232H */
@@ -63,7 +73,7 @@ struct spi_cfg {
     int stats_interval_s;
 };
 #define SPI_CFG_DEFAULT_LOG_LEVEL   2
-#define SPI_CFG_DEFAULT_STATS_S     60
+#define SPI_CFG_DEFAULT_STATS_S     300
 
 /*! Create a stream on the TRX SPI link. Returns 0 on failure. */
 intptr_t STREAM_createSpi(const struct spi_cfg *pCFG);

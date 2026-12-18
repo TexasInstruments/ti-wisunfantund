@@ -58,6 +58,9 @@ SpinelNCPVendorCustom::SpinelNCPVendorCustom(SpinelNCPInstance* instance):
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_TCPSendTo));
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_TCPStatus));
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_TCPDisconnect));
+	mSupportedProperties.insert(std::string(kWPANTUNDProperty_NCPPhyProfile));
+	mSupportedProperties.insert(std::string(kWPANTUNDProperty_NCPOfdmOption));
+	mSupportedProperties.insert(std::string(kWPANTUNDProperty_NCPOfdmMcs));
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_MQTTConnect));
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_MQTTDisconnect));
 	mSupportedProperties.insert(std::string(kWPANTUNDProperty_MQTTPublish));
@@ -124,6 +127,9 @@ static spinel_prop_key_t vendor_key_to_spinel(const char *key)
 		{ kWPANTUNDProperty_TCPSendTo,        SPINEL_PROP_VENDOR_TCP_SEND_TO        },
 		{ kWPANTUNDProperty_TCPStatus,        SPINEL_PROP_VENDOR_TCP_STATUS         },
 		{ kWPANTUNDProperty_TCPDisconnect,    SPINEL_PROP_VENDOR_TCP_DISCONNECT     },
+		{ kWPANTUNDProperty_NCPPhyProfile,    SPINEL_PROP_VENDOR_PHY_PROFILE        },
+		{ kWPANTUNDProperty_NCPOfdmOption,    SPINEL_PROP_VENDOR_OFDM_OPTION        },
+		{ kWPANTUNDProperty_NCPOfdmMcs,       SPINEL_PROP_VENDOR_OFDM_MCS           },
 	};
 	for (size_t i = 0; i < sizeof(map)/sizeof(map[0]); i++) {
 		if (strcaseequal(key, map[i].name)) return map[i].id;
@@ -154,7 +160,26 @@ SpinelNCPVendorCustom::property_get_value(const std::string& key, CallbackWithSt
 
     spinel_prop_key_t spinel_key = vendor_key_to_spinel(key.c_str());
 
-    if (spinel_key == SPINEL_PROP_VENDOR_TCP_MODE) {
+    if (spinel_key == SPINEL_PROP_VENDOR_OFDM_OPTION || spinel_key == SPINEL_PROP_VENDOR_OFDM_MCS) {
+        /* One byte: the option (0 = FSK) or the MCS of the current option */
+        mInstance->start_new_task(SpinelNCPTaskSendCommand::Factory(mInstance)
+            .set_callback(cb)
+            .add_command(SpinelPackData(SPINEL_FRAME_PACK_CMD_PROP_VALUE_GET, spinel_key))
+            .set_reply_format(SPINEL_DATATYPE_UINT8_S)
+            .finish()
+        );
+
+    } else if (spinel_key == SPINEL_PROP_VENDOR_PHY_PROFILE) {
+        /* The NCP answers with the profile name, or "custom" when the PHY
+         * properties were set one by one and match no profile. */
+        mInstance->start_new_task(SpinelNCPTaskSendCommand::Factory(mInstance)
+            .set_callback(cb)
+            .add_command(SpinelPackData(SPINEL_FRAME_PACK_CMD_PROP_VALUE_GET, spinel_key))
+            .set_reply_format(SPINEL_DATATYPE_UTF8_S)
+            .finish()
+        );
+
+    } else if (spinel_key == SPINEL_PROP_VENDOR_TCP_MODE) {
         CallbackWithStatusArg1 wrapper = [cb](int status, const boost::any& value) {
             if (status == 0) {
                 int mode = any_to_int(value);
@@ -316,7 +341,36 @@ SpinelNCPVendorCustom::property_set_value(const std::string& key, const boost::a
         return;
     }
 
-    if (spinel_key == SPINEL_PROP_VENDOR_TCP_SERVER_LISTEN) {
+    if (spinel_key == SPINEL_PROP_VENDOR_OFDM_OPTION || spinel_key == SPINEL_PROP_VENDOR_OFDM_MCS) {
+        /* A whole number 0..255: anything else (empty, text, negative, too large) is refused here,
+         * the NCP then checks it against the modes it has and against the interface state. */
+        char *end = NULL;
+        errno = 0;
+        long number = strtol(str_value.c_str(), &end, 10);
+        if (str_value.empty() || end == NULL || *end != '\0' || errno != 0 || number < 0 || number > 255) {
+            cb(kWPANTUNDStatus_InvalidArgument);
+            return;
+        }
+        mInstance->start_new_task(SpinelNCPTaskSendCommand::Factory(mInstance)
+            .set_callback(cb)
+            .add_command(SpinelPackData(
+                SPINEL_FRAME_PACK_CMD_PROP_VALUE_SET(SPINEL_DATATYPE_UINT8_S),
+                spinel_key, (uint8_t)number))
+            .finish()
+        );
+
+    } else if (spinel_key == SPINEL_PROP_VENDOR_PHY_PROFILE) {
+        /* The NCP validates the name and refuses once the stack is up; its
+         * error reaches wfanctl through the callback status. */
+        mInstance->start_new_task(SpinelNCPTaskSendCommand::Factory(mInstance)
+            .set_callback(cb)
+            .add_command(SpinelPackData(
+                SPINEL_FRAME_PACK_CMD_PROP_VALUE_SET(SPINEL_DATATYPE_UTF8_S),
+                spinel_key, str_value.c_str()))
+            .finish()
+        );
+
+    } else if (spinel_key == SPINEL_PROP_VENDOR_TCP_SERVER_LISTEN) {
         uint16_t port = (uint16_t)strtol(str_value.c_str(), NULL, 10);
         mInstance->start_new_task(SpinelNCPTaskSendCommand::Factory(mInstance)
             .set_callback(cb)

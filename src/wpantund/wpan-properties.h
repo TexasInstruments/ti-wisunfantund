@@ -643,6 +643,13 @@
 #define kWPANTUNDProperty_TCPStatus         "TCP:Status"
 #define kWPANTUNDProperty_TCPDisconnect     "TCP:Disconnect"
 
+/* -------- PHY profile (SUN OFDM / FSK) -------- */
+/* set NCP:PhyProfile ofdm-o1-mcs6  |  set NCP:PhyProfile fsk  (only while the stack is down) */
+#define kWPANTUNDProperty_NCPPhyProfile     "NCP:PhyProfile"
+/* set NCP:OfdmOption 1|2  and  set NCP:OfdmMcs <n>  (option 0 = FSK; only while the interface is down) */
+#define kWPANTUNDProperty_NCPOfdmOption     "NCP:OfdmOption"
+#define kWPANTUNDProperty_NCPOfdmMcs        "NCP:OfdmMcs"
+
 /* -------- MQTT Application Properties -------- */
 #define kWPANTUNDProperty_MQTTConnect      "MQTT:Connect"
 #define kWPANTUNDProperty_MQTTDisconnect   "MQTT:Disconnect"

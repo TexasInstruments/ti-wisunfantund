@@ -1,0 +1,4 @@
+[submodule "third_party/ti-wisun-nanostack"]
+	path = third_party/ti-wisun-nanostack
+	url = https://github.com/TexasInstruments/ti-wisun-nanostack.git
+	branch = release/gh_wisun_g2_00_01_xx

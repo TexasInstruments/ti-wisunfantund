@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Wi-SUN RCP link on PocketBeagle 2: SPI2 as /dev/spidev1.0 (main_spi2, CS0), the INT input and the RESET output.
+ * Header pins are listed in POCKETBEAGLE2_WIRING.md. Pad offsets follow the BeagleBoard.org documentation
+ * and their k3-am62-pocketbeagle2-spi2-eth-wiz-click overlay.
+ *
+ * Do not load this together with another SPI2 overlay (eth-wiz-click, techlab-cape).
+ * Self-contained: compiles with "cpp" + "dtc" only (scripts/pocketbeagle2-runtime/install-overlay.sh).
+ */
+/dts-v1/;
+/plugin/;
+
+/* Values from include/dt-bindings/pinctrl/k3.h (Linux 6.12) */
+#define PULLUDEN_SHIFT   (16)
+#define PULLTYPESEL_SHIFT (17)
+#define RXACTIVE_SHIFT   (18)
+#define PULL_DISABLE     (1 << PULLUDEN_SHIFT)
+#define PULL_UP          (1 << PULLTYPESEL_SHIFT)
+#define INPUT_EN         (1 << RXACTIVE_SHIFT)
+#define PIN_OUTPUT       (PULL_DISABLE)
+#define PIN_DISABLE      (PULL_DISABLE)   /* input buffer off: parks the shorted SoC ball */
+#define PIN_INPUT        (INPUT_EN | PULL_DISABLE)
+#define PIN_INPUT_PULLUP (INPUT_EN | PULL_UP)
+#define AM62X_IOPAD(pa, val, muxmode) (((pa) & 0x1fff)) ((val) | (muxmode))
+
+/* Shows the loaded overlay under /proc/device-tree/chosen/overlays/ */
+&{/chosen} {
+	overlays {
+		k3-am62-pocketbeagle2-wisun-rcp-spi2.kernel = __TIMESTAMP__;
+	};
+};
+
+&main_pmx0 {
+	wisun_rcp_spi_pins: wisun-rcp-spi-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x01b0, PIN_OUTPUT, 1)  /* P1.08: (A20) MCASP0_ACLKR.SPI2_CLK */
+			AM62X_IOPAD(0x01ac, PIN_OUTPUT, 1)  /* P1.06: (E19) MCASP0_AFSR.SPI2_CS0 */
+			AM62X_IOPAD(0x0194, PIN_INPUT, 1)   /* P1.10: (B19) MCASP0_AXR3.SPI2_D0 (MISO) */
+			AM62X_IOPAD(0x0198, PIN_OUTPUT, 1)  /* P1.12: (A19) MCASP0_AXR2.SPI2_D1 (MOSI) */
+			/* Each of these header pins is wired to a second SoC ball. Park those balls. */
+			AM62X_IOPAD(0x0140, PIN_DISABLE, 7) /* P1.06: (AD18) RGMII1_TD3.GPIO0_78 */
+			AM62X_IOPAD(0x01f0, PIN_DISABLE, 7) /* P1.10: (A18) EXT_REFCLK1.GPIO1_30 */
+			AM62X_IOPAD(0x013c, PIN_DISABLE, 7) /* P1.12: (AE18) RGMII1_TD2.GPIO0_77 */
+		>;
+	};
+
+	/* INT from the RCP, active low, pulled up: GPIO0_85 = chip main_gpio0 (600000.gpio), line 85 */
+	wisun_rcp_int_pin: wisun-rcp-int-default-pin {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x015c, PIN_INPUT_PULLUP, 7) /* P2.03: (AB22) MDIO0_MDIO.GPIO0_85 */
+			AM62X_IOPAD(0x019c, PIN_DISABLE, 7)      /* P2.03: (B18) MCASP0_AXR1.GPIO1_9, shorted alternate */
+		>;
+	};
+};
+
+&main_pmx0 {
+	/* RESET_N to the RCP, active low, driven by the host: GPIO0_50 = chip main_gpio0 (600000.gpio), line 50.
+	 * P1.20: (Y24) VOUT0_DATA5.GPIO0_50, PADCONFIG51 at 0x000F40CC. No second SoC ball is shorted to this pin.
+	 * Mux mode 7 is GPIO. The host (libgpiod) requests the line as an output and drives it. */
+	wisun_rcp_reset_pin: wisun-rcp-reset-default-pin {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x00cc, PIN_OUTPUT, 7)  /* P1.20: (Y24) VOUT0_DATA5.GPIO0_50 */
+		>;
+	};
+};
+
+&main_spi2 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&wisun_rcp_spi_pins>, <&wisun_rcp_int_pin>, <&wisun_rcp_reset_pin>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	/* The spidev driver rejects the plain "spidev" compatible; this is one it accepts */
+	wisun_rcp@0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <4000000>;
+	};
+};

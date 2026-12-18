@@ -75,9 +75,9 @@ aminclude_static.am
 logs
 linux-host/docs
 
-# BBB build products and copied deployment bundles
-/build-bbb/
-/bbb-runtime-*/
+# BeagleBone Black build products and copied deployment bundles
+/build-beaglebone-black/
+/beaglebone-black-runtime-*/
 /linux-host/bin/
 /linux-host/build/
 /linux-host/build-*/
@@ -98,3 +98,6 @@ __pycache__/
 *.log
 /linux-host/logs.txt
 nv-simulation-*.bin
+
+/build-pocketbeagle2/
+/pocketbeagle2-runtime-*/

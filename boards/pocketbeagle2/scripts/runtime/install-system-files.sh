@@ -20,11 +20,11 @@ for input in "$script" "$(dirname -- "$script")/preflight.sh"; do
   done
 done
 source "$(dirname -- "$script")/preflight.sh"
-bbb_role br
-bbb_init
-bbb_bundle
-policy="$BBB_ROOT/system/wpantund-dbus.conf"
-bbb_safe_path "$policy"
+pb2_role br
+pb2_init
+pb2_bundle
+policy="$PB2_ROOT/system/wpantund-dbus.conf"
+pb2_safe_path "$policy"
 python3 -I - "$policy" <<'PY'
 import sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
@@ -32,16 +32,16 @@ if root.tag != 'busconfig' or not any(e.attrib.get('own') == 'org.wpantund' for 
     raise SystemExit('Invalid expected wfantund D-Bus policy')
 PY
 directory=/etc/dbus-1/system.d
-bbb_safe_path "$directory"
+pb2_safe_path "$directory"
 target="$directory/wpantund.conf"
 if [[ -e $target || -L $target ]]; then
-  bbb_safe_path "$target"
+  pb2_safe_path "$target"
   if cmp -s "$policy" "$target"; then
     printf 'Matching D-Bus policy already installed.\n'
     exit 0
   fi
   [[ $replace == true ]] || { printf 'Existing D-Bus policy differs. Review it; use --replace-policy only after approval.\n' >&2; exit 1; }
-  cp -p -- "$target" "$target.bbb-backup-$(date -u +%Y%m%dT%H%M%S)-$$"
+  cp -p -- "$target" "$target.pocketbeagle2-backup-$(date -u +%Y%m%dT%H%M%S)-$$"
 fi
 install -o root -g root -m 0644 -- "$policy" "$target"
 printf 'Installed %s. No service restarted.\n' "$target"

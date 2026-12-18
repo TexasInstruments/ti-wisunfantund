@@ -63,6 +63,7 @@
 #include "6LoWPAN/ws/ws_common_defines.h"
 #include "Common_Protocols/ipv6_constants.h"
 #include "6LoWPAN/ws/ws_common.h"
+#include "6LoWPAN/ws/ws_cfg_settings.h"
 #include "6LoWPAN/ws/ws_config.h"
 #include "udp.h"
 
@@ -286,8 +287,8 @@ configurable_props_t cfg_props = {
     .operating_class = CONFIG_OP_MODE_CLASS,
     .operating_mode = CONFIG_OP_MODE_ID,
     .fan_support_version = 1,
-    .config_chan_plan = 0,
-    .config_chan_plan_id = 255,
+    .config_chan_plan = CONFIG_CHAN_PLAN,
+    .config_chan_plan_id = CONFIG_CHAN_PLAN_ID,
     .hwaddr = CONFIG_INVALID_HWADDR,
 #ifdef WISUN_FAN_CORE_1_1
     .mdr_enable = 0,
@@ -559,12 +560,62 @@ mesh_error_t nanostack_wisunInterface_configure(void)
         return MESH_ERROR_PARAM;
     }
 
-    ret = ws_management_regulatory_domain_set(interface_id, CONFIG_REG_DOMAIN,
-                                              CONFIG_OP_MODE_CLASS,
-                                              CONFIG_OP_MODE_ID);
+    /* From cfg_props, not the CONFIG_* macros: the PHY can be switched at run
+     * time with wfanctl set NCP:PhyProfile before the interface comes up.
+     * The stack keeps its own copy of the PHY settings (ws_cfg.phy), taken at
+     * boot. ws_management_regulatory_domain_set() would only replace three of
+     * its five fields and validate them together with the stale PHY mode ID and
+     * channel plan ID, which fails when switching FSK <-> OFDM. All fields are
+     * written in one step instead. */
+    ws_phy_cfg_t phyCfg;
+
+    ret = ws_cfg_phy_get(&phyCfg, NULL);
     if (ret < 0)
     {
         return MESH_ERROR_PARAM;
+    }
+
+    phyCfg.regulatory_domain = cfg_props.config_reg_domain;
+    phyCfg.operating_class = cfg_props.operating_class;
+    phyCfg.operating_mode = cfg_props.operating_mode;
+    phyCfg.phy_mode_id = cfg_props.config_phy_id;
+    phyCfg.channel_plan_id = cfg_props.config_chan_plan_id;
+#ifdef WISUN_FAN_CORE_1_1
+    phyCfg.mdr_enable = cfg_props.mdr_enable;
+    phyCfg.num_phy_mode = cfg_props.num_phy_mode;
+    memcpy(phyCfg.Phy_Mode_Id, cfg_props.Phy_Mode_Id, sizeof(phyCfg.Phy_Mode_Id));
+#endif
+
+    /* No interface yet (cur == NULL): the settings are validated and stored,
+     * the interface picks them up when it is created */
+    ret = ws_cfg_phy_set(NULL, NULL, &phyCfg, NULL);
+    if (ret < 0)
+    {
+        return MESH_ERROR_PARAM;
+    }
+
+    /* The channel plan type and the channel masks of the stack's copy follow the PHY too */
+    (void)ws_cfg_fhss_phy_sync();
+
+    /* Read back what the stack holds and compare it with cfg_props: a difference is exactly the kind of
+     * stale boot-time copy that made FSK <-> OFDM switching fail. */
+    {
+        ws_phy_cfg_t phyNow;
+
+        if (ws_cfg_phy_get(&phyNow, NULL) == 0)
+        {
+            tr_info("PHY config: cfg_props phy_id=%u plan_id=%u class=%u mode=%u | stack phy_id=%u plan_id=%u class=%u mode=%u",
+                    cfg_props.config_phy_id, cfg_props.config_chan_plan_id, cfg_props.operating_class,
+                    cfg_props.operating_mode, phyNow.phy_mode_id, phyNow.channel_plan_id, phyNow.operating_class,
+                    phyNow.operating_mode);
+            if ((phyNow.phy_mode_id != cfg_props.config_phy_id) ||
+                (phyNow.channel_plan_id != cfg_props.config_chan_plan_id) ||
+                (phyNow.operating_class != cfg_props.operating_class) ||
+                (phyNow.operating_mode != cfg_props.operating_mode))
+            {
+                tr_warn("PHY config MISMATCH: the stack does not hold what cfg_props says (see the line above)");
+            }
+        }
     }
 
     ret = ws_management_fhss_unicast_channel_function_configure(interface_id, cfg_props.uc_channel_function,
@@ -1595,6 +1646,12 @@ bool is_net_stack_up(void)
  */
 otError nanostack_net_stack_up(void)
 {
+    /* The interface must have been brought up first: without it the tasklet
+     * data does not exist yet and connecting would dereference NULL */
+    if (!is_net_if_up())
+    {
+        return (OT_ERROR_INVALID_STATE);
+    }
     if (MESH_ERROR_NONE != nanostack_wisunInterface_connect(true))
     {
         return (OT_ERROR_FAILED);

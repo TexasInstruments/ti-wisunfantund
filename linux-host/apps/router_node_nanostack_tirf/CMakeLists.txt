@@ -15,7 +15,7 @@ set(rn_include_dirs
 # Create the executable
 add_executable(${PROJ_NAME} ${SOURCES} ${RN_SOURCES} ${SOURCES_COMMON_NANOSTACK})
 
-target_link_libraries(${PROJ_NAME} PRIVATE Threads::Threads gpiod)
+target_link_libraries(${PROJ_NAME} PRIVATE Threads::Threads ${GPIOD_LIBRARY})
 
 # FT232H backend library (empty when not available)
 if (FTDI_LIBS)

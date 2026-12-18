@@ -1,8 +1,8 @@
 #!/bin/bash
-# Read-only BBB checks. This file also supplies functions to the launchers.
+# Read-only BeagleBone Black checks. This file also supplies functions to the launchers.
 set -euo pipefail
 
-bbb_die() { printf 'bbb-runtime: %s\n' "$*" >&2; exit 1; }
+bbb_die() { printf 'beaglebone-black-runtime: %s\n' "$*" >&2; exit 1; }
 bbb_role() {
     [[ $# == 1 && ( $1 == br || $1 == rn ) ]] || bbb_die "usage: ${0##*/} {br|rn}"
     BBB_ROLE=$1
@@ -19,8 +19,8 @@ bbb_init() {
     bbb_tools realpath dirname stat python3 sha256sum readelf uname getconf grep ip ss flock readlink find mkdir chmod sleep
     BBB_ROOT=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/..")
     BBB_BIN="$BBB_ROOT/bin/wisun-rcp-host-$BBB_ROLE"
-    BBB_CFG="$BBB_ROOT/cfg/bbb-$BBB_ROLE.cfg"
-    BBB_RUN=/run/wisun-bbb
+    BBB_CFG="$BBB_ROOT/cfg/beaglebone-black-$BBB_ROLE.cfg"
+    BBB_RUN=/run/wisun-beaglebone-black
 }
 # Bundle ownership need not be root: the operator explicitly trusts its owner.
 # Every ancestor must nonetheless resist group/other modification when root runs.
@@ -51,7 +51,7 @@ bbb_bundle() {
         covered[${name#./}]=1
         if (( EUID == 0 )); then bbb_safe_path "$BBB_ROOT/$name"; fi
     done < "$BBB_ROOT/SHA256SUMS"
-    for required in "bin/wisun-rcp-host-$BBB_ROLE" "cfg/bbb-$BBB_ROLE.cfg" BUILD_INFO.json \
+    for required in "bin/wisun-rcp-host-$BBB_ROLE" "cfg/beaglebone-black-$BBB_ROLE.cfg" BUILD_INFO.json \
         scripts/preflight.sh scripts/run-host.sh scripts/run-wfantund.sh scripts/install-system-files.sh \
         sbin/wfantund bin/wfanctl cfg/wpantund.conf system/wpantund-dbus.conf; do
         [[ ${covered[$required]:-} == 1 ]] || bbb_die "SHA256SUMS must cover $required"

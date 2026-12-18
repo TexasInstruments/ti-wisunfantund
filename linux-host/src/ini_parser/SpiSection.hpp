@@ -11,8 +11,14 @@
  *   speed      = 4000000          ; Hz, 4 MHz max
  * backend = spidev (BeagleBone Black, Linux spidev + sysfs GPIO):
  *   devname    = /dev/spidev0.0
- *   int-gpio   = 60               ; Linux GPIO number of the TRX INT line
+ *   int-gpio   = 60               ; Linux GPIO number of the TRX INT line (32 lines per chip)
  *   reset-gpio = 49               ; optional, omit if RESET is not wired
+ *   or, by chip and line (PocketBeagle 2; takes precedence over int-gpio):
+ *   int-chip   = 600000.gpio      ; gpiochipN, /dev/gpiochipN or the chip label
+ *   int-line   = 9                ; offset within that chip
+ *   int-bias   = pull-up          ; as-is | pull-up | pull-down | disabled
+ *   reset-chip = 600000.gpio      ; optional
+ *   reset-line = 10
  * backend = ftdi (FT232H USB adapter, MPSSE):
  *   ftdi-vid = 0x0403, ftdi-pid = 0x6014, ftdi-serial = <optional>
  *   ftdi-int-pin = 4              ; ADBUS bit 4..7 wired to TRX INT
@@ -37,6 +43,10 @@ public:
     bool isConfigured() const;
 
     struct spi_cfg* getConfig();
+
+    /* Applies a command line GPIO option after the file was read, using the ini keys
+     * (int-chip, int-line, int-gpio, int-bias, reset-chip, reset-line, reset-gpio) */
+    void overrideGpio(const char* key, const std::string& value);
 
 private:
     bool configured_;

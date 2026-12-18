@@ -5,11 +5,34 @@ project(wisun-rcp-host VERSION 1.0
                   DESCRIPTION "TI Wi-SUN FAN Border Router"
                   LANGUAGES C CXX)
 
-# Preserve the bundled SDK default while allowing out-of-tree cross builds.
-set(WISUN_SDK_ROOT "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan" CACHE PATH "Matching Wi-SUN SDK source root")
-get_filename_component(WISUN_SDK_ROOT "${WISUN_SDK_ROOT}" ABSOLUTE)
-if(NOT EXISTS "${WISUN_SDK_ROOT}/source/ti/ti_wisunfan/rcp/rcp_host.c")
-    message(FATAL_ERROR "Missing Wi-SUN SDK sources; set WISUN_SDK_ROOT to a matching SDK")
+# Where the Wi-SUN stack sources come from. Two layouts are supported:
+#
+#   1. WISUN_NANOSTACK_ROOT (BeagleBone Black and PocketBeagle 2 builds): the ti-wisun-nanostack
+#      repository, used directly in its own layout (nanostack/, frameworks/, mbedtls/, source/ti/).
+#      The boards/*/scripts/build_*.py scripts pass the git submodule third_party/ti-wisun-nanostack.
+#   2. WISUN_SDK_ROOT (cc13xx and Docker builds, unchanged): a TI SDK style tree, by default
+#      src/lprf-dallas-wisunfan, laid out as source/third_party/... and source/ti/...
+#
+# CMakeSources.cmake and the lists below name every file as <src/lprf-dallas-wisunfan>/source/...
+# (the SDK layout). The rewrite rules further down map that prefix to the chosen tree, so the file
+# lists are the same for both layouts and no symbolic links are needed.
+set(WISUN_NANOSTACK_ROOT "" CACHE PATH "ti-wisun-nanostack checkout used directly (BBB / PB2); empty = use WISUN_SDK_ROOT")
+if(WISUN_NANOSTACK_ROOT)
+    get_filename_component(WISUN_NANOSTACK_ROOT "${WISUN_NANOSTACK_ROOT}" ABSOLUTE)
+    if(NOT EXISTS "${WISUN_NANOSTACK_ROOT}/source/ti/ti_wisunfan/rcp/rcp_host.c")
+        message(FATAL_ERROR "WISUN_NANOSTACK_ROOT=${WISUN_NANOSTACK_ROOT} has no source/ti/ti_wisunfan/rcp/rcp_host.c. "
+                            "The ti-wisun-nanostack submodule is not checked out: run "
+                            "'git submodule update --init third_party/ti-wisun-nanostack'")
+    endif()
+    # Every SDK file is read through the rewrite rules, so the SDK variable points at the same tree
+    set(WISUN_SDK_ROOT "${WISUN_NANOSTACK_ROOT}" CACHE PATH "Matching Wi-SUN SDK source root" FORCE)
+else()
+    # Preserve the bundled SDK default while allowing out-of-tree cross builds.
+    set(WISUN_SDK_ROOT "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan" CACHE PATH "Matching Wi-SUN SDK source root")
+    get_filename_component(WISUN_SDK_ROOT "${WISUN_SDK_ROOT}" ABSOLUTE)
+    if(NOT EXISTS "${WISUN_SDK_ROOT}/source/ti/ti_wisunfan/rcp/rcp_host.c")
+        message(FATAL_ERROR "Missing Wi-SUN SDK sources; set WISUN_SDK_ROOT to a matching SDK")
+    endif()
 endif()
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +65,7 @@ set(SOURCES
     ${PROJECT_SOURCE_DIR}/src/gateway_common/linux/linux_specific.c
     ${PROJECT_SOURCE_DIR}/src/gateway_common/linux/linux_uart.c
     ${PROJECT_SOURCE_DIR}/src/gateway_common/linux/linux_spi.c
+    ${PROJECT_SOURCE_DIR}/src/gateway_common/linux/gpio_line.c
     ${PROJECT_SOURCE_DIR}/src/gateway_common/linux/linux_ftdi_io.c
     ${PROJECT_SOURCE_DIR}/src/gateway_common/src/debug_helpers.c
     ${PROJECT_SOURCE_DIR}/src/gateway_common/src/fatal.c
@@ -183,11 +207,55 @@ set(ti_wisunfan_nanostack_include_dirs
 foreach(list_name SOURCES SOURCES_COMMON_NANOSTACK ti_wisunfan_nanostack_include_dirs)
     set(resolved_paths "")
     foreach(path IN LISTS ${list_name})
-        string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan" "${WISUN_SDK_ROOT}" path "${path}")
+        if(WISUN_NANOSTACK_ROOT)
+            # SDK layout -> ti-wisun-nanostack layout. The build uses exactly these four path families,
+            # and the first three sit one level higher in ti-wisun-nanostack than in a TI SDK.
+            string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan/source/third_party/mbed/nanostack"
+                           "${WISUN_NANOSTACK_ROOT}/nanostack" path "${path}")
+            string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan/source/third_party/mbed/frameworks"
+                           "${WISUN_NANOSTACK_ROOT}/frameworks" path "${path}")
+            string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan/source/third_party/ti_wisunfan/mbedtls"
+                           "${WISUN_NANOSTACK_ROOT}/mbedtls" path "${path}")
+            # source/ti/... is the same in both layouts
+            string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan" "${WISUN_NANOSTACK_ROOT}" path "${path}")
+        else()
+            string(REPLACE "${PROJECT_SOURCE_DIR}/src/lprf-dallas-wisunfan" "${WISUN_SDK_ROOT}" path "${path}")
+        endif()
         list(APPEND resolved_paths "${path}")
     endforeach()
     set(${list_name} "${resolved_paths}")
 endforeach()
+
+# SUN OFDM option 1 MCS6 (Wi-SUN PhyModeId 0x26, 2400 kbit/s, NA channel plan 5).
+#
+# OFDM support is part of the SDK sources (WISUN_SDK_ROOT): the rcp/ host code sends the OFDM
+# PHY_INIT, and the NCP has the vendor property SPINEL_PROP_VENDOR_PHY_PROFILE with the profile
+# table in apps/common/include/phy_profile.h. The PHY is switched at run time with
+#     wfanctl set NCP:PhyProfile ofdm-o1-mcs6     (and "fsk" to go back)
+# before the interface is brought up. Needs the layered CC1407 RCP image (artifacts/rcp_trx.bin);
+# ti-wisun-nanostack (source/ti/) and in the lprf-dallas-wisunfan branch feat/ofdm-phy-profile.
+#
+# WISUN_OFDM_O1_MCS6 only chooses the profile the host boots with (OFF = FSK, ON = OFDM), for
+# setups that cannot send wfanctl commands before the network starts.
+option(WISUN_OFDM_O1_MCS6 "Boot the host with the SUN OFDM option 1 MCS6 profile instead of FSK" OFF)
+if (WISUN_OFDM_O1_MCS6)
+    add_compile_definitions(WISUN_OFDM_O1_MCS6)
+endif()
+
+# Fail at configure time, not with a confusing compile error, when the SDK lacks the OFDM changes.
+if(NOT EXISTS "${WISUN_SDK_ROOT}/source/ti/ti_wisunfan/apps/common/include/phy_profile.h")
+    message(FATAL_ERROR "WISUN_SDK_ROOT=${WISUN_SDK_ROOT} has no apps/common/include/phy_profile.h: "
+                        "use an SDK with the OFDM / PHY profile changes (ti-wisun-nanostack or "
+                        "lprf-dallas-wisunfan feat/ofdm-phy-profile)")
+endif()
+file(STRINGS "${WISUN_SDK_ROOT}/source/ti/ti_wisunfan/rcp/rcp_types.h" OFDM_PHY_INIT_FIELD REGEX "ofdm_option")
+if(NOT OFDM_PHY_INIT_FIELD)
+    message(FATAL_ERROR "WISUN_SDK_ROOT=${WISUN_SDK_ROOT}: rcp_types.h has no ofdm_option in PHY_INIT; "
+                        "use an SDK with the OFDM changes")
+endif()
+
+# Settings shared by the border router and the router node (ti_wisunfan_ofdm.h)
+include_directories(${PROJECT_SOURCE_DIR}/apps/common)
 
 # Add debug flag
 add_compile_options(-g -fdiagnostics-color=always)
@@ -211,6 +279,35 @@ if (ENABLE_FTDI_SPI)
         message(STATUS "libftdi1 not found: FT232H SPI backend disabled (apt install libftdi1-dev)")
     endif()
 endif()
+
+# libgpiod: 1.x (BeagleBone Black) or 2.x (PocketBeagle 2 and current Debian). The API is
+# detected by compiling and linking a probe with the target compiler, which also works when
+# cross compiling. GPIOD_PREFIX points at a staged cross-built libgpiod (include/ and lib/).
+set(GPIOD_PREFIX "" CACHE PATH "Optional prefix holding the target libgpiod (include/gpiod.h, lib/libgpiod.a)")
+include(CheckCSourceCompiles)
+if (GPIOD_PREFIX)
+    include_directories(${GPIOD_PREFIX}/include)
+    link_directories(${GPIOD_PREFIX}/lib)
+    set(CMAKE_REQUIRED_INCLUDES ${GPIOD_PREFIX}/include)
+    set(CMAKE_REQUIRED_LINK_OPTIONS -L${GPIOD_PREFIX}/lib)
+endif()
+set(CMAKE_REQUIRED_LIBRARIES gpiod)
+check_c_source_compiles("#include <gpiod.h>
+int main(void) { return gpiod_api_version() != 0; }" GPIOD_API_V2)
+check_c_source_compiles("#include <gpiod.h>
+int main(void) { return gpiod_chip_open_by_name(\"gpiochip0\") != 0; }" GPIOD_API_V1)
+unset(CMAKE_REQUIRED_LIBRARIES)
+unset(CMAKE_REQUIRED_INCLUDES)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if (GPIOD_API_V2)
+    message(STATUS "libgpiod 2.x API")
+    add_compile_definitions(GPIOD_API_V2)
+elseif (GPIOD_API_V1)
+    message(STATUS "libgpiod 1.x API")
+else()
+    message(FATAL_ERROR "libgpiod not found for the target compiler. Install it, or pass -DGPIOD_PREFIX=<prefix>")
+endif()
+set(GPIOD_LIBRARY gpiod)
 
 # Add optimization flags
 # add_compile_options(-O3 -march=native)
